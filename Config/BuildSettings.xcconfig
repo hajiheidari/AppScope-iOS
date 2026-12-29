@@ -1,0 +1,10 @@
+// Change these IDs if they are unavailable in your Apple Developer account.
+APP_BUNDLE_ID = com.goldenleo.appscope.poc
+APP_GROUP_ID = group.com.goldenleo.appscope.poc
+BROADCAST_BUNDLE_ID = $(APP_BUNDLE_ID).broadcast
+MARKETING_VERSION = 0.1.0
+CURRENT_PROJECT_VERSION = 1
+IPHONEOS_DEPLOYMENT_TARGET = 16.0
+SWIFT_VERSION = 5.0
+CODE_SIGN_STYLE = Automatic
+// Select your Apple Developer Team in Xcode for both targets.

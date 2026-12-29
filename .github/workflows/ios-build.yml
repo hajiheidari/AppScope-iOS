@@ -1,0 +1,52 @@
+name: iOS 27 - unsigned build
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'App/**'
+      - 'Extension/**'
+      - 'Shared/**'
+      - 'Config/**'
+      - 'AppScope.xcodeproj/**'
+      - 'Tests/**'
+      - '.github/workflows/ios-build.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: appscope-unsigned-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - name: Check out private project
+        uses: actions/checkout@v4
+      - name: Identify Xcode and SDK
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks
+          xcrun --sdk iphoneos --show-sdk-version
+      - name: Static project validation
+        run: python3 Tests/verify_static.py
+      - name: Run synthetic classifier and layout checks
+        run: |
+          swiftc Shared/NameNormalizer.swift Shared/AppCatalog.swift Shared/FrameFilter.swift Tests/FrameFilterSmoke.swift -o /tmp/appscope-smoke
+          /tmp/appscope-smoke
+      - name: Compile iPhone app and broadcast extension (no signing)
+        shell: bash
+        run: |
+          set -o pipefail
+          xcodebuild -project AppScope.xcodeproj -scheme AppScope -configuration Debug \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/AppScopeBuild" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build | tee "$RUNNER_TEMP/appscope-build.log"
+      - name: Verify app bundle
+        run: |
+          APP="$RUNNER_TEMP/AppScopeBuild/Build/Products/Debug-iphoneos/AppScope.app"
+          test -d "$APP"
+          test -f "$APP/AppScope"
+          test -d "$APP/PlugIns/AppScopeBroadcast.appex"
+          echo "PASS: app and embedded broadcast extension compiled (unsigned)."
