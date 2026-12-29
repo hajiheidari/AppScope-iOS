@@ -17,15 +17,13 @@ final class ModernCapture: NSObject, SCContentSharingPickerObserver, SCStreamOut
     func present() {
         let picker = SCContentSharingPicker.shared
         var config = SCContentSharingPickerConfiguration()
-        config.allowedPickerModes = [.singleDisplay]
-        config.allowsChangingSelectedContent = false
         config.showsCameraControl = false
         config.showsMicrophoneControl = false
         picker.defaultConfiguration = config
-        picker.maximumStreamCount = 1
         picker.remove(self)
         picker.add(self)
         picker.isActive = true
+        // iOS full-display entry point. macOS-only picker mode settings are unavailable.
         picker.present()
     }
 
@@ -47,8 +45,7 @@ final class ModernCapture: NSObject, SCContentSharingPickerObserver, SCStreamOut
                     configuration.height = Int(height.rounded())
                 }
                 configuration.capturesAudio = false
-                configuration.minimumFrameInterval = CMTime(value: 1, timescale: 2)
-                configuration.queueDepth = 3
+                // The shared ScanEngine throttles OCR independently of the incoming frame rate.
                 let capture = SCStream(filter: filter, configuration: configuration, delegate: self)
                 try capture.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.queue)
                 self.stream = capture
