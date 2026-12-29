@@ -1,0 +1,73 @@
+name: TestFlight - signed internal build
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_upload:
+        description: 'I confirm uploading an internal beta to my App Store Connect account'
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: appscope-testflight
+  cancel-in-progress: false
+jobs:
+  archive-and-upload:
+    if: inputs.confirm_upload == true
+    runs-on: xcode-27
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Xcode iOS SDK
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          python3 Tests/verify_static.py
+      - name: Archive and upload internal TestFlight build
+        shell: bash
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          for name in APPLE_TEAM_ID ASC_KEY_ID ASC_ISSUER_ID ASC_PRIVATE_KEY; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "::error::Missing repository secret: $name"
+              exit 1
+            fi
+          done
+          umask 077
+          KEY_DIR="$(mktemp -d "${RUNNER_TEMP}/appscope-key.XXXXXX")"
+          trap 'rm -rf "$KEY_DIR"' EXIT
+          KEY_PATH="$KEY_DIR/AuthKey_${ASC_KEY_ID}.p8"
+          printf '%s\n' "$ASC_PRIVATE_KEY" > "$KEY_PATH"
+          # The team-based API key authorizes Apple's provisioning and cloud-signing endpoints.
+          # The App IDs, App Group and app record must be registered before running.
+          AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$KEY_PATH" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
+          ARCHIVE="$RUNNER_TEMP/AppScope.xcarchive"
+          BUILD_NUMBER="${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          xcodebuild -project AppScope.xcodeproj -scheme AppScope -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$ARCHIVE" \
+            "${AUTH[@]}" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_STYLE=Automatic \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" archive
+          test -d "$ARCHIVE/Products/Applications/AppScope.app"
+          python3 - "$KEY_DIR/ExportOptions.plist" <<'PY'
+          import os, plistlib, sys
+          with open(sys.argv[1], "wb") as f:
+              plistlib.dump({
+                  "method": "app-store-connect",
+                  "destination": "upload",
+                  "signingStyle": "automatic",
+                  "teamID": os.environ["APPLE_TEAM_ID"],
+                  "manageAppVersionAndBuildNumber": False,
+                  "testFlightInternalTestingOnly": True,
+                  "uploadSymbols": True,
+              }, f)
+          PY
+          xcodebuild -exportArchive -archivePath "$ARCHIVE" \
+            -exportOptionsPlist "$KEY_DIR/ExportOptions.plist" \
+            -exportPath "$RUNNER_TEMP/AppScopeExport" "${AUTH[@]}"
+          echo "Upload command succeeded. Apple still needs to process the build before TestFlight installation."
