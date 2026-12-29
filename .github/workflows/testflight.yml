@@ -49,11 +49,40 @@ jobs:
           AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$KEY_PATH" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
           ARCHIVE="$RUNNER_TEMP/AppScope.xcarchive"
           BUILD_NUMBER="${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          # Use an ad-hoc archive (not a development provisioning profile). The
+          # App Store Connect export below performs the actual distribution signing.
           xcodebuild -project AppScope.xcodeproj -scheme AppScope -configuration Release \
             -destination 'generic/platform=iOS' -archivePath "$ARCHIVE" \
-            "${AUTH[@]}" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_STYLE=Automatic \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_STYLE=Automatic \
+            CODE_SIGN_IDENTITY=- AD_HOC_CODE_SIGNING_ALLOWED=YES \
             CURRENT_PROJECT_VERSION="$BUILD_NUMBER" archive
-          test -d "$ARCHIVE/Products/Applications/AppScope.app"
+          APP="$ARCHIVE/Products/Applications/AppScope.app"
+          EXT="$APP/PlugIns/AppScopeBroadcast.appex"
+          test -d "$APP"
+          test -d "$EXT"
+          # Check that archive signing retains the shared App Group on both targets.
+          # If it is missing, attach the expanded entitlement before cloud signing.
+          python3 - "$APP" "$EXT" "$KEY_DIR" <<'PY'
+          import pathlib, plistlib, subprocess, sys
+          app, ext, temp = map(pathlib.Path, sys.argv[1:])
+          group_key = "com.apple.security.application-groups"
+          child_resigned = False
+          for bundle in (ext, app):
+              info = plistlib.loads((bundle / "Info.plist").read_bytes())
+              group = info["AppGroupIdentifier"]
+              assert group == "group.com.goldenleo.appscope.poc", "Unexpected App Group"
+              result = subprocess.run(["codesign", "-d", "--entitlements", "-", str(bundle)], capture_output=True)
+              entitlements = plistlib.loads(result.stdout) if result.returncode == 0 and result.stdout else {}
+              if entitlements.get(group_key) != [group] or (bundle == app and child_resigned):
+                  entitlements[group_key] = [group]
+                  path = temp / (bundle.name + ".entitlements")
+                  path.write_bytes(plistlib.dumps(entitlements))
+                  subprocess.run(["codesign", "--force", "--sign", "-", "--entitlements", str(path), str(bundle)], check=True)
+                  if bundle == ext:
+                      child_resigned = True
+              result = subprocess.check_output(["codesign", "-d", "--entitlements", "-", str(bundle)], stderr=subprocess.DEVNULL)
+              assert plistlib.loads(result)[group_key] == [group], "Missing App Group entitlement"
+          PY
           python3 - "$KEY_DIR/ExportOptions.plist" <<'PY'
           import os, plistlib, sys
           with open(sys.argv[1], "wb") as f:
