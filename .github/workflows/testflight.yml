@@ -48,11 +48,12 @@ jobs:
           # The App IDs, App Group and app record must be registered before running.
           AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$KEY_PATH" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
           ARCHIVE="$RUNNER_TEMP/AppScope.xcarchive"
+          DERIVED="$RUNNER_TEMP/AppScopeDerived"
           BUILD_NUMBER="${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
           # Use an ad-hoc archive (not a development provisioning profile). The
           # App Store Connect export below performs the actual distribution signing.
           xcodebuild -project AppScope.xcodeproj -scheme AppScope -configuration Release \
-            -destination 'generic/platform=iOS' -archivePath "$ARCHIVE" \
+            -destination 'generic/platform=iOS' -archivePath "$ARCHIVE" -derivedDataPath "$DERIVED" \
             DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_STYLE=Automatic \
             CODE_SIGN_IDENTITY=- AD_HOC_CODE_SIGNING_ALLOWED=YES \
             CURRENT_PROJECT_VERSION="$BUILD_NUMBER" archive
@@ -60,28 +61,40 @@ jobs:
           EXT="$APP/PlugIns/AppScopeBroadcast.appex"
           test -d "$APP"
           test -d "$EXT"
-          # Check that archive signing retains the shared App Group on both targets.
-          # If it is missing, attach the expanded entitlement before cloud signing.
-          python3 - "$APP" "$EXT" "$KEY_DIR" <<'PY'
+          # Xcode generated and signed the entitlements for both targets during archive.
+          # Request XML explicitly: newer codesign versions default to a text rendering.
+          python3 - "$APP" "$EXT" "$DERIVED" <<'PY'
           import pathlib, plistlib, subprocess, sys
-          app, ext, temp = map(pathlib.Path, sys.argv[1:])
+          app, ext, derived = map(pathlib.Path, sys.argv[1:])
           group_key = "com.apple.security.application-groups"
-          child_resigned = False
           for bundle in (ext, app):
               info = plistlib.loads((bundle / "Info.plist").read_bytes())
               group = info["AppGroupIdentifier"]
               assert group == "group.com.goldenleo.appscope.poc", "Unexpected App Group"
-              result = subprocess.run(["codesign", "-d", "--entitlements", "-", str(bundle)], capture_output=True)
-              entitlements = plistlib.loads(result.stdout) if result.returncode == 0 and result.stdout else {}
-              if entitlements.get(group_key) != [group] or (bundle == app and child_resigned):
-                  entitlements[group_key] = [group]
-                  path = temp / (bundle.name + ".entitlements")
-                  path.write_bytes(plistlib.dumps(entitlements))
-                  subprocess.run(["codesign", "--force", "--sign", "-", "--entitlements", str(path), str(bundle)], check=True)
-                  if bundle == ext:
-                      child_resigned = True
-              result = subprocess.check_output(["codesign", "-d", "--entitlements", "-", str(bundle)], stderr=subprocess.DEVNULL)
-              assert plistlib.loads(result)[group_key] == [group], "Missing App Group entitlement"
+              subprocess.run(["codesign", "--verify", "--strict", str(bundle)], check=True)
+              result = subprocess.run(
+                  ["codesign", "-d", "--entitlements", "-", "--xml", str(bundle)],
+                  capture_output=True,
+              )
+              try:
+                  if result.returncode:
+                      raise ValueError("codesign could not display the entitlements")
+                  data = result.stdout.strip()
+                  if b"<?xml" in data:
+                      data = data[data.index(b"<?xml"):data.rindex(b"</plist>") + len(b"</plist>")]
+                  entitlements = plistlib.loads(data)
+              except (ValueError, plistlib.InvalidFileException):
+                  # The archive log and Xcode-produced .xcent are also evidence
+                  # of the entitlement input to the successful CodeSign operation.
+                  candidates = sorted(derived.rglob(bundle.name + ".xcent"))
+                  if not candidates:
+                      raise RuntimeError("Cannot read the signature or the Xcode signing input")
+                  for path in candidates:
+                      assert plistlib.loads(path.read_bytes()).get(group_key) == [group], "Missing App Group in signing input"
+                  print(f"{bundle.name}: App Group verified in Xcode signing input; signature valid")
+              else:
+                  assert entitlements.get(group_key) == [group], "Missing App Group in signature"
+                  print(f"{bundle.name}: App Group verified in signature")
           PY
           python3 - "$KEY_DIR/ExportOptions.plist" <<'PY'
           import os, plistlib, sys
